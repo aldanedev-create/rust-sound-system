@@ -178,21 +178,37 @@
       </div>
     </div>
 
-    <!-- ── Effects (reserved) ─────────────────────────────────── -->
+    <!-- ── Effects ────────────────────────────────────────────── -->
     <section class="panel p-3 p-md-4 mb-3" aria-label="Effects">
       <div class="d-flex align-items-center gap-2 mb-3">
         <h2 class="h6 mb-0 section-title">Effects</h2>
-        <span class="badge badge-soon">Post-V1</span>
+        <span class="badge badge-wasm" x-show="wasmReady">Rust / WASM</span>
+        <span class="badge badge-soon" x-show="!wasmReady">Build pkg/ to enable</span>
       </div>
 
       <div class="row g-3">
         <div class="col-6">
-          <label class="form-label small text-dim" for="fx-echo">Echo</label>
-          <input id="fx-echo" type="range" class="form-range" min="0" max="100" value="0" disabled>
+          <label class="form-label small text-dim d-flex justify-content-between"
+                 for="fx-echo">
+            <span>Echo</span>
+            <span x-text="echo + '%'">0%</span>
+          </label>
+          <input id="fx-echo" type="range" class="form-range"
+                 min="0" max="100" step="1"
+                 :value="echo" @input="onEchoInput($event.target.value)"
+                 aria-label="Echo mix">
         </div>
+
         <div class="col-6">
-          <label class="form-label small text-dim" for="fx-reverb">Reverb</label>
-          <input id="fx-reverb" type="range" class="form-range" min="0" max="100" value="0" disabled>
+          <label class="form-label small text-dim d-flex justify-content-between"
+                 for="fx-reverb">
+            <span>Reverb</span>
+            <span x-text="reverb + '%'">0%</span>
+          </label>
+          <input id="fx-reverb" type="range" class="form-range"
+                 min="0" max="100" step="1"
+                 :value="reverb" @input="onReverbInput($event.target.value)"
+                 :disabled="!wasmReady" aria-label="Reverb mix">
         </div>
       </div>
     </section>

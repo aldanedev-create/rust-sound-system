@@ -1,3 +1,5 @@
+// @ts-check
+
 import { AudioEngine } from './audio.js';
 import { loadWasm } from './wasm-loader.js';
 
@@ -5,15 +7,77 @@ const engine = new AudioEngine();
 
 const BAR_COUNT = 64;
 
+/** @typedef {'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'error'} SoundSystemStatus */
+
+/**
+ * @typedef {object} WasmAudioModule
+ * @property {() => string} version
+ * @property {(sampleRate: number, durationSec: number, decay: number) => Float32Array} generate_reverb_ir
+ */
+
+/**
+ * @typedef {object} SoundSystemData
+ * @property {SoundSystemStatus} status
+ * @property {string} fileName
+ * @property {number} duration
+ * @property {number} currentTime
+ * @property {number} volume
+ * @property {boolean} muted
+ * @property {number} bass
+ * @property {number} treble
+ * @property {number[]} eq
+ * @property {string[]} eqLabels
+ * @property {number} echo
+ * @property {number} reverb
+ * @property {string} errorMessage
+ * @property {boolean} wasmReady
+ * @property {WasmAudioModule | null} wasmModule
+ * @property {boolean} reverbIRReady
+ * @property {boolean} isPlaying
+ * @property {boolean} hasTrack
+ * @property {number} progress
+ * @property {string} statusLabel
+ * @property {() => void} init
+ * @property {() => void} setupCanvas
+ * @property {() => void} startLoop
+ * @property {() => void} syncTime
+ * @property {() => void} drawVisualizer
+ * @property {(event: Event) => Promise<void>} onFileChange
+ * @property {() => Promise<void>} togglePlay
+ * @property {() => void} stop
+ * @property {(value: string | number) => void} onSeek
+ * @property {(value: string | number) => void} onVolumeInput
+ * @property {() => void} toggleMute
+ * @property {(value: string | number) => void} onBassInput
+ * @property {(value: string | number) => void} onTrebleInput
+ * @property {(index: number, value: string | number) => void} onEqInput
+ * @property {(value: string | number) => void} onEchoInput
+ * @property {() => void} maybeGenerateReverbIR
+ * @property {(value: string | number) => void} onReverbInput
+ * @property {(seconds: number) => string} formatTime
+ */
+
+/** @typedef {{ data: (name: string, factory: () => SoundSystemData) => void }} AlpineApi */
+
+/** @type {{ Alpine: AlpineApi }} */
+const appWindow = /** @type {{ Alpine: AlpineApi }} */ (
+  /** @type {unknown} */ (window)
+);
+
 document.addEventListener('alpine:init', () => {
-  Alpine.data('soundSystem', () => {
+  appWindow.Alpine.data('soundSystem', () => {
     // Kept outside Alpine's reactive proxy on purpose.
+    /** @type {HTMLCanvasElement | null} */
     let canvas = null;
+    /** @type {CanvasRenderingContext2D | null} */
     let ctx2d = null;
+    /** @type {number} */
     let rafId = 0;
+    /** @type {CanvasGradient | null} */
     let gradient = null;
 
-    return {
+    /** @type {SoundSystemData} */
+    const component = {
       /* ── State ──────────────────────────────────────────── */
       status: 'idle',          // idle | loading | ready | playing | paused | error
       fileName: 'No track loaded',
@@ -25,8 +89,12 @@ document.addEventListener('alpine:init', () => {
       treble: 0,
       eq: [0, 0, 0, 0, 0],
       eqLabels: ['60', '250', '1k', '4k', '12k'],
+      echo: 0,
+      reverb: 0,
       errorMessage: '',
       wasmReady: false,
+      wasmModule: null,
+      reverbIRReady: false,
 
       /* ── Derived ────────────────────────────────────────── */
       get isPlaying() {
@@ -75,28 +143,36 @@ document.addEventListener('alpine:init', () => {
         this.startLoop();
 
         loadWasm().then((module) => {
-          this.wasmReady = !!module;
+          if (!module) return;
+          this.wasmModule = module;
+          this.wasmReady = true;
+          console.info(`[wasm] audio-engine v${module.version()}`);
+          this.maybeGenerateReverbIR();
         });
       },
 
       /* ── Canvas / visualizer ────────────────────────────── */
       setupCanvas() {
-        canvas = document.getElementById('visualizer');
-        if (!canvas) return;
+        const element = document.getElementById('visualizer');
+        if (!(element instanceof HTMLCanvasElement)) return;
 
-        ctx2d = canvas.getContext('2d');
+        const context = element.getContext('2d');
+        if (!context) return;
+
+        canvas = element;
+        ctx2d = context;
 
         const resize = () => {
-          const rect = canvas.getBoundingClientRect();
+          const rect = element.getBoundingClientRect();
           const dpr = window.devicePixelRatio || 1;
           const width = Math.max(1, Math.floor(rect.width * dpr));
           const height = Math.max(1, Math.floor(rect.height * dpr));
 
-          if (canvas.width !== width || canvas.height !== height) {
-            canvas.width = width;
-            canvas.height = height;
+          if (element.width !== width || element.height !== height) {
+            element.width = width;
+            element.height = height;
           }
-          ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+          context.setTransform(dpr, 0, 0, dpr, 0, 0);
           gradient = null; // rebuilt lazily on the next draw
         };
 
@@ -104,7 +180,7 @@ document.addEventListener('alpine:init', () => {
         window.addEventListener('resize', resize);
 
         if ('ResizeObserver' in window) {
-          new ResizeObserver(resize).observe(canvas);
+          new ResizeObserver(resize).observe(element);
         }
       },
 
@@ -127,26 +203,31 @@ document.addEventListener('alpine:init', () => {
       },
 
       drawVisualizer() {
-        if (!canvas || !ctx2d) return;
+        const element = canvas;
+        const context = ctx2d;
+        if (!element || !context) return;
 
-        const width = canvas.clientWidth;
-        const height = canvas.clientHeight;
+        const width = element.clientWidth;
+        const height = element.clientHeight;
         if (width === 0 || height === 0) return;
 
-        ctx2d.clearRect(0, 0, width, height);
+        context.clearRect(0, 0, width, height);
 
         if (!gradient) {
-          gradient = ctx2d.createLinearGradient(0, height, 0, 0);
+          gradient = context.createLinearGradient(0, height, 0, 0);
           gradient.addColorStop(0,    'rgba(34, 211, 238, 0.95)');
           gradient.addColorStop(0.55, 'rgba(59, 130, 246, 0.90)');
           gradient.addColorStop(1,    'rgba(99, 102, 241, 0.85)');
         }
 
+        const fill = gradient;
+        if (!fill) return;
+
         const data = this.isPlaying ? engine.getFrequencyData() : null;
         const gap = 2;
         const barWidth = Math.max(1, (width - gap * (BAR_COUNT - 1)) / BAR_COUNT);
 
-        ctx2d.fillStyle = gradient;
+        context.fillStyle = fill;
 
         for (let i = 0; i < BAR_COUNT; i += 1) {
           let value = 0.03; // idle floor
@@ -169,20 +250,21 @@ document.addEventListener('alpine:init', () => {
           const x = i * (barWidth + gap);
           const y = height - barHeight;
 
-          if (typeof ctx2d.roundRect === 'function') {
-            ctx2d.beginPath();
-            ctx2d.roundRect(x, y, barWidth, barHeight, Math.min(barWidth / 2, 3));
-            ctx2d.fill();
+          if (typeof context.roundRect === 'function') {
+            context.beginPath();
+            context.roundRect(x, y, barWidth, barHeight, Math.min(barWidth / 2, 3));
+            context.fill();
           } else {
-            ctx2d.fillRect(x, y, barWidth, barHeight);
+            context.fillRect(x, y, barWidth, barHeight);
           }
         }
       },
 
       /* ── File handling ──────────────────────────────────── */
       async onFileChange(event) {
+        if (!(event.target instanceof HTMLInputElement)) return;
         const input = event.target;
-        const file = input.files && input.files[0];
+        const file = input.files?.[0];
         if (!file) return;
 
         this.errorMessage = '';
@@ -195,9 +277,12 @@ document.addEventListener('alpine:init', () => {
           const info = await engine.loadFile(file);
           this.duration = info.duration;
           this.status = 'ready';
+          this.maybeGenerateReverbIR();
         } catch (error) {
           this.status = 'error';
-          this.errorMessage = error.message || 'Could not load that audio file.';
+          this.errorMessage = error instanceof Error
+            ? error.message
+            : 'Could not load that audio file.';
         } finally {
           // Allow selecting the same file again later.
           input.value = '';
@@ -220,7 +305,9 @@ document.addEventListener('alpine:init', () => {
           this.status = 'playing';
         } catch (error) {
           this.status = 'error';
-          this.errorMessage = error.message || 'Playback could not start.';
+          this.errorMessage = error instanceof Error
+            ? error.message
+            : 'Playback could not start.';
         }
       },
 
@@ -269,6 +356,31 @@ document.addEventListener('alpine:init', () => {
         engine.setEqBand(index, gain);
       },
 
+      onEchoInput(value) {
+        this.echo = Number(value);
+        engine.setEcho(this.echo / 100);
+      },
+
+      /* ── Reverb (Rust/WASM) ─────────────────────────────── */
+      maybeGenerateReverbIR() {
+        if (!this.wasmModule) return;
+        if (this.reverbIRReady) return;
+        if (!engine.ctx) return;   // wait until the AudioContext exists
+
+        const sr = engine.ctx.sampleRate;
+        const ir = this.wasmModule.generate_reverb_ir(sr, 2.0, 0.6);
+        engine.setReverbIR(ir, sr);
+
+        this.reverbIRReady = true;
+        engine.setReverb(this.reverb / 100);
+      },
+
+      onReverbInput(value) {
+        this.reverb = Number(value);
+        if (!this.wasmModule) return;
+        engine.setReverb(this.reverb / 100);
+      },
+
       /* ── Helpers ────────────────────────────────────────── */
       formatTime(seconds) {
         if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -277,5 +389,7 @@ document.addEventListener('alpine:init', () => {
         return `${minutes}:${secs.toString().padStart(2, '0')}`;
       },
     };
+
+    return component;
   });
 });

@@ -1,0 +1,17 @@
+{
+  "name": "audio-engine",
+  "type": "module",
+  "description": "Custom DSP for the Rust Sound System",
+  "version": "0.1.0",
+  "license": "MIT",
+  "files": [
+    "audio_engine_bg.wasm",
+    "audio_engine.js",
+    "audio_engine.d.ts"
+  ],
+  "main": "audio_engine.js",
+  "types": "audio_engine.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
